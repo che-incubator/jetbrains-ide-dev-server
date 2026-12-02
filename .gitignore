@@ -9,3 +9,4 @@ che-integration-plugin/.kotlin/
 che-integration-plugin/build/*
 !che-integration-plugin/build/distributions/
 !che-integration-plugin/build/distributions/che-integration-plugin-1.0-SNAPSHOT.zip
+che-integration-plugin/bin/
