@@ -437,6 +437,24 @@ internal class DevfileTemplate private constructor(
     /** A set that compares its members by identity rather than by `equals`/`hashCode`. */
     private fun newIdentitySet(): MutableSet<Any> =
         Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
+
+
+    /**
+     * Returns the Devfile commands.
+     */
+    fun getCommands(): List<Map<String, Any?>> {
+        val commands = devfile["commands"] as? List<*>
+            ?: return emptyList()
+
+        return commands.mapNotNull { item ->
+            val command = item as? Map<*, *> ?: return@mapNotNull null
+
+            command.entries.associate { (key, value) ->
+                key.toString() to value
+            }
+        }
+    }
+
 }
 
 /**
