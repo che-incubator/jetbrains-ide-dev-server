@@ -13,10 +13,12 @@ package io.github.che
 
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
+import io.github.che.devworkspace.DevfileCommandService
 import io.github.che.userActivity.UserActivityService
 
 internal class StartupActivity : ProjectActivity {
     override suspend fun execute(project: Project) {
         project.getService(UserActivityService::class.java)
+        DevfileCommandService(project).refreshCommands()
     }
 }
