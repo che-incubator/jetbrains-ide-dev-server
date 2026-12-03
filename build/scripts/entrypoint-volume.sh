@@ -163,7 +163,9 @@ setup_machine_exec_dynamic_binary() {
 
 start_machine_exec() {
   export MACHINE_EXEC_PORT=3333 # expose the port for IDE plugin
-  nohup "$ide_server_path"/machine-exec --url "127.0.0.1:${MACHINE_EXEC_PORT}" &
+  # machine-exec only listens on loopback, so authentication is explicitly disabled.
+  # NO_AUTH is used instead of --no-auth so that older binaries, which reject unknown flags, keep starting.
+  NO_AUTH=true nohup "$ide_server_path"/machine-exec --url "127.0.0.1:${MACHINE_EXEC_PORT}" &
 }
 
 # ============================================================================
