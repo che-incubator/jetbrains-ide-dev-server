@@ -23,7 +23,7 @@ internal object DevfileCommandParser {
         }
     }
 
-    private fun parseExecCommand(
+    fun parseExecCommand(
         command: Map<String, Any?>
     ): DevfileCommand? {
         val id = command["id"] as? String

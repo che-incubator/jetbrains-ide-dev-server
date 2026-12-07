@@ -14,10 +14,10 @@ package io.github.che.run
 import com.intellij.execution.configurations.ConfigurationFactory
 import com.intellij.execution.configurations.ConfigurationType
 import com.intellij.execution.configurations.ConfigurationTypeBase
+import com.intellij.execution.configurations.RunConfiguration
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.NotNullLazyValue
 import com.intellij.icons.AllIcons
-import com.intellij.execution.configurations.RunConfiguration
 
 class DevfileConfigurationType : ConfigurationTypeBase(
     ID,
@@ -30,8 +30,13 @@ class DevfileConfigurationType : ConfigurationTypeBase(
         addFactory(DevfileConfigurationFactory(this))
     }
 
+    override fun getConfigurationFactories(): Array<ConfigurationFactory> {
+        return super.getConfigurationFactories()
+    }
+
     companion object {
         const val ID = "io.github.che.DevfileConfiguration"
+        const val FACTORY_ID = "io.github.che.DevfileConfigurationFactory"
     }
 }
 
@@ -40,7 +45,9 @@ private class DevfileConfigurationFactory(
 ) : ConfigurationFactory(type) {
 
     override fun getId(): String =
-        "io.github.che.DevfileConfigurationFactory"
+        DevfileConfigurationType.FACTORY_ID
+
+    override fun getName(): String = "Devfile"
 
     override fun createTemplateConfiguration(
         project: Project
@@ -51,4 +58,6 @@ private class DevfileConfigurationFactory(
             "Devfile command"
         )
     }
+
+    override fun isApplicable(project: Project): Boolean = true
 }
