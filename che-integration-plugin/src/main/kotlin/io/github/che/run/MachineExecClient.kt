@@ -13,6 +13,7 @@ package io.github.che.run
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.intellij.openapi.diagnostic.thisLogger
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -128,15 +129,7 @@ class MachineExecClient(
                                     ?: params["code"]?.asInt()
                             }
 
-                            val parsedCode = remoteExitCode.get()
-                            val code = when {
-                                parsedCode >= 0 -> parsedCode
-                                eventCode != null -> eventCode
-                                else -> 1
-                            }
-
-                            flushOutputTail()
-                            reportExit(code)
+                            handleRemoteExit(eventCode)
                         }
                         return
                     }
@@ -240,21 +233,26 @@ class MachineExecClient(
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) = consumeOutput(bytes.utf8())
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (!stopped.get() && !exitReported.get()) {
-                    flushOutputTail()
+                if (!exitReported.get()) {
                     val parsed = remoteExitCode.get()
-                    if (parsed >= 0) reportExit(parsed)
-                    else {
-                        error("Attach stream closed without an exit marker or exit event (code=$code, reason=$reason)\n")
-                        reportExit(1)
+
+                    if (parsed < 0) {
+                        thisLogger().warn(
+                            "Attach stream closed without exit marker " +
+                                    "(code=$code, reason=$reason)"
+                        )
                     }
+
+                    handleRemoteExit(parsed.takeIf { it >= 0 })
                 }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (!stopped.get()) {
                     error("Machine-exec attach failed: ${t.message ?: "unknown error"}${response?.let { " (HTTP ${it.code})" } ?: ""}\n")
-                    reportExit(1)
+                    handleRemoteExit(
+                        remoteExitCode.get().takeIf { it >= 0 }
+                    )
                 }
             }
         })
@@ -269,7 +267,7 @@ class MachineExecClient(
             val match = regex.find(all)
 
             if (match != null) {
-                // Forward only actual command output before the exit marker.
+                // Send command output before the exit marker.
                 if (match.range.first > 0) {
                     output(all.take(match.range.first))
                 }
@@ -282,15 +280,33 @@ class MachineExecClient(
                 return
             }
 
-            // Retain enough characters to recognize a marker split
-            // across multiple WebSocket frames.
-            val safeLength = (
-                    outputTail.length - marker.length - 16
-                    ).coerceAtLeast(0)
+            // If the marker has started but its complete value
+            // has not arrived, retain it until the next frame.
+            val markerIndex = outputTail.indexOf(marker)
 
-            if (safeLength > 0) {
-                output(outputTail.substring(0, safeLength))
-                outputTail.delete(0, safeLength)
+            if (markerIndex >= 0) {
+                if (markerIndex > 0) {
+                    output(outputTail.substring(0, markerIndex))
+                    outputTail.delete(0, markerIndex)
+                }
+                return
+            }
+
+            // Retain only a suffix that could be the beginning
+            // of the exit marker.
+            var keepLength = minOf(marker.length - 1, outputTail.length)
+
+            while (keepLength > 0 &&
+                !outputTail.endsWith(marker.take(keepLength))
+            ) {
+                keepLength--
+            }
+
+            val flushLength = outputTail.length - keepLength
+
+            if (flushLength > 0) {
+                output(outputTail.substring(0, flushLength))
+                outputTail.delete(0, flushLength)
             }
         }
     }
@@ -303,20 +319,47 @@ class MachineExecClient(
     }
 
     private fun reportExit(code: Int) {
-        if (exitReported.compareAndSet(false, true)) onExit(code)
+        if (!exitReported.compareAndSet(false, true)) return
+
+        thisLogger().info("Remote Devfile process terminated with exit code: $code")
+
+        onExit(code)
+
+        attachSocket?.close(1000, "Process terminated")
+        connectSocket?.close(1000, "Process terminated")
     }
 
     /** Sends the interrupt byte before closing the attachment channel (the PR #121 behavior). */
     fun stop() {
         if (!stopped.compareAndSet(false, true)) return
-        output("\nSending interrupt to remote Devfile process...\n")
+
+        thisLogger().info("Sending interrupt to remote Devfile process...")
+
         createLatch?.countDown()
-        attachSocket?.let { socket ->
-            socket.send("\u0003")
-            socket.close(1000, "Stopped by user")
+
+        try {
+            attachSocket?.send("\u0003")
+        } catch (t: Throwable) {
+            thisLogger().warn(
+                "Failed to send interrupt to remote Devfile process",
+                t
+            )
         }
-        connectSocket?.close(1000, "Stopped by user")
-        reportExit(130)
+    }
+
+    private fun handleRemoteExit(eventCode: Int? = null) {
+        flushOutputTail()
+
+        val parsedCode = remoteExitCode.get()
+
+        val exitCode = when {
+            stopped.get() -> 1
+            parsedCode >= 0 -> parsedCode
+            eventCode != null -> eventCode
+            else -> 1
+        }
+
+        reportExit(exitCode)
     }
 
     fun dispose() {

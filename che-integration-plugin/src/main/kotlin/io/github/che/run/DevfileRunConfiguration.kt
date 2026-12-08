@@ -19,6 +19,8 @@ import com.intellij.execution.configurations.RunProfileState
 import com.intellij.execution.runners.ExecutionEnvironment
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
+import io.github.che.devworkspace.DevWorkspaceEndpointProvider
+import io.github.che.devworkspace.DevWorkspaceUtils
 import org.jdom.Element
 
 class DevfileRunConfiguration(
@@ -40,12 +42,25 @@ class DevfileRunConfiguration(
             "Preparing Devfile run: id=$commandId, mode=${System.getProperty("idea.platform.product.mode")}, " +
                 "os=${System.getProperty("os.name")}, host=${runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrDefault("unknown")}"
         )
+        val apiClient = requireNotNull(
+            DevWorkspaceUtils.createApiClient()
+        ) {
+            "Unable to create Kubernetes API client"
+        }
+
+        val endpointProvider = DevWorkspaceEndpointProvider(
+            apiClient = apiClient,
+            namespace = DevWorkspaceUtils.getCurrentWorkspaceNamespace(),
+            devWorkspaceName = DevWorkspaceUtils.getCurrentWorkspaceName()
+        )
+
         return DevfileRunProfileState(
             project = project,
             commandId = commandId,
             commandLine = commandLine,
             component = component,
-            workingDir = resolveWorkingDirectory(workingDir)
+            workingDir = resolveWorkingDirectory(workingDir),
+            endpointProvider = endpointProvider
         )
     }
 

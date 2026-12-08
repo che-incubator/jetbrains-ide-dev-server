@@ -21,6 +21,7 @@ import com.intellij.execution.ui.ConsoleViewContentType
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
+import io.github.che.devworkspace.DevWorkspaceEndpointProvider
 import java.util.concurrent.atomic.AtomicReference
 
 class DevfileRunProfileState(
@@ -28,7 +29,8 @@ class DevfileRunProfileState(
     private val commandId: String,
     private val commandLine: String,
     private val component: String,
-    private val workingDir: String
+    private val workingDir: String,
+    private val endpointProvider: DevWorkspaceEndpointProvider
 ) : RunProfileState {
 
     override fun execute(
@@ -44,30 +46,20 @@ class DevfileRunProfileState(
                 .console
 
         console.attachToProcess(handler)
-
         handler.start()
 
         console.print(
-            "Starting Devfile command '$commandId'\n",
-            ConsoleViewContentType.NORMAL_OUTPUT
-        )
-
-        console.print(
-            "Component: $component\n",
-            ConsoleViewContentType.NORMAL_OUTPUT
-        )
-
-        console.print(
-            "Working directory: ${workingDir.ifBlank { "(default)" }}\n",
-            ConsoleViewContentType.NORMAL_OUTPUT
-        )
-
-        console.print(
-            "Command: $commandLine\n\n",
+            "Executing task: devfile: '$commandId'\n",
             ConsoleViewContentType.NORMAL_OUTPUT
         )
 
         val clientRef = AtomicReference<MachineExecClient?>()
+
+        val portNotifier = DevfilePortNotifier(
+            project = project,
+            component = component,
+            endpointProvider = endpointProvider
+        )
 
         handler.setStopAction {
             clientRef.get()?.stop()
@@ -76,13 +68,20 @@ class DevfileRunProfileState(
         val client = MachineExecClient(
             output = { text ->
                 handler.stdout(text)
+                portNotifier.accept(text)
             },
             error = { text ->
                 handler.stderr(text)
+                portNotifier.accept(text)
             },
             onExit = { exitCode ->
+                handler.stdout(
+                    "\nThe terminal process terminated with exit code: $exitCode\n"
+                )
                 handler.finish(exitCode)
+                portNotifier.clearAllPorts()
                 clientRef.get()?.dispose()
+                portNotifier.dispose()
             }
         )
 
@@ -90,14 +89,29 @@ class DevfileRunProfileState(
 
         ApplicationManager.getApplication().executeOnPooledThread {
             try {
+                require(commandLine.isNotBlank()) {
+                    "Devfile command line cannot be empty"
+                }
+
+                require(component.isNotBlank()) {
+                    "Devfile component cannot be empty"
+                }
+
                 client.start(commandLine, component, workingDir)
+
             } catch (t: Throwable) {
-                thisLogger().error("Devfile execution failed", t)
-                handler.stderr(
-                    "\nDevfile execution failed: ${t.message}\n"
+                thisLogger().error(
+                    "Devfile execution failed: $commandId",
+                    t
                 )
+
+                handler.stderr(
+                    "\nDevfile execution failed: ${t.message ?: t.javaClass.simpleName}\n"
+                )
+
                 handler.finish(1)
                 client.dispose()
+                portNotifier.dispose()
             }
         }
 
