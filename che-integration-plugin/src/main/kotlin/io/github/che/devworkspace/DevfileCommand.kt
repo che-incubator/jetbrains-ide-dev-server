@@ -11,6 +11,15 @@
  */
 package io.github.che.devworkspace
 
+/**
+ * Represents a command defined in a Devfile that can be executed as an IntelliJ run configuration.
+ *
+ * @property id Unique identifier of the Devfile command.
+ * @property label Optional human-readable name for the command.
+ * @property commandLine Shell command to execute.
+ * @property component Optional Devfile component in which the command should run.
+ * @property workingDir Optional working directory for command execution.
+ */
 internal data class DevfileCommand(
     val id: String,
     val label: String?,

@@ -13,8 +13,20 @@ package io.github.che.devworkspace
 
 import com.intellij.openapi.diagnostic.thisLogger
 
+/**
+ * Parses Devfile content and extracts executable commands that can be used
+ * as IntelliJ run configurations.
+ *
+ * Commands that do not contain the required information are skipped.
+ */
 internal object DevfileCommandParser {
 
+    /**
+     * Parses the provided Devfile content and returns all valid executable commands.
+     *
+     * @param content The raw Devfile content.
+     * @return A list of successfully parsed [DevfileCommand] instances.
+     */
     fun parse(content: String): List<DevfileCommand> {
         val template = DevfileTemplate.parse(content)
 
@@ -23,6 +35,17 @@ internal object DevfileCommandParser {
         }
     }
 
+    /**
+     * Parses a Devfile command map into a [DevfileCommand] if it defines
+     * a valid executable command.
+     *
+     * A command is skipped if it has no valid ID, does not contain an `exec`
+     * section, or has a blank or missing `commandLine`.
+     *
+     * @param command The Devfile command represented as a key-value map.
+     * @return The parsed [DevfileCommand], or `null` if the command is invalid
+     *         or does not define an executable command.
+     */
     fun parseExecCommand(
         command: Map<String, Any?>
     ): DevfileCommand? {

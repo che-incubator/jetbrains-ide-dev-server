@@ -26,7 +26,7 @@
         <postStartupActivity implementation="io.github.che.StartupActivity"/>
         <notificationGroup id="io.github.che.restart" displayType="BALLOON"/>
         <notificationGroup id="io.github.che.port" displayType="BALLOON"/>
-        <configurationType implementation="io.github.che.run.DevfileConfigurationType"/>
+        <configurationType implementation="io.github.che.execution.DevfileConfigurationType"/>
     </extensions>
 
     <actions>

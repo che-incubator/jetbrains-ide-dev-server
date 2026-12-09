@@ -9,8 +9,7 @@
  * Contributors:
  *   Red Hat, Inc. - initial API and implementation
  */
-
-package io.github.che.run
+package io.github.che.execution
 
 import com.intellij.ide.BrowserUtil
 import com.intellij.notification.Notification
@@ -22,9 +21,26 @@ import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
 import io.github.che.devworkspace.DevWorkspaceEndpointProvider
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
+/**
+ * Detects application ports from process output and notifies users when
+ * corresponding public DevWorkspace endpoints become available.
+ *
+ * Monitors command output for listening ports and port conflicts, resolves
+ * matching public endpoint URLs, and displays IntelliJ notifications with
+ * an action to open the endpoint in a browser.
+ *
+ * Port notifications are processed asynchronously with retries to allow
+ * application endpoints and OpenShift Routes time to become available.
+ *
+ * @property project IntelliJ project associated with the running Devfile command.
+ * @property component Devfile component whose endpoints are being monitored.
+ * @property endpointProvider Provider responsible for retrieving DevWorkspace
+ * endpoints and resolving their public URLs.
+ */
 class DevfilePortNotifier(
     private val project: Project,
     private val component: String,
@@ -34,11 +50,15 @@ class DevfilePortNotifier(
     private val detectedPorts = ConcurrentHashMap.newKeySet<Int>()
     private val pendingPorts = ConcurrentHashMap.newKeySet<Int>()
     private val conflictedPorts = ConcurrentHashMap.newKeySet<Int>()
-
     private val executor = Executors.newSingleThreadExecutor()
-
     private val notifications = ConcurrentHashMap<Int, Notification>()
 
+    /**
+     * Regular expressions used to detect application listening ports in process output.
+     *
+     * Supports messages containing explicit port declarations and localhost,
+     * loopback, or wildcard-address listening URLs.
+     */
     private val patterns = listOf(
         Regex("""(?i)\b(?:port|listening on port)\s*[:=]?\s*(\d{2,5})\b"""),
         Regex(
@@ -46,6 +66,12 @@ class DevfilePortNotifier(
         )
     )
 
+    /**
+     * Regular expressions used to identify port binding conflicts.
+     *
+     * Detects common error messages indicating that a port is already in use,
+     * including Node.js `EADDRINUSE` errors.
+     */
     private val conflictPatterns = listOf(
         Regex(
             """(?i)\bport\s+(\d{2,5})\b.{0,80}\b(?:already\s+in\s+use|in\s+use|EADDRINUSE)\b"""
@@ -55,6 +81,19 @@ class DevfilePortNotifier(
         )
     )
 
+    /**
+     * Processes command output to detect application ports and port conflicts.
+     *
+     * Port conflicts are processed before normal port detection to prevent
+     * notifications from being displayed for ports that are already in use.
+     *
+     * Newly detected ports are submitted to the background executor for
+     * endpoint resolution and notification processing. Duplicate, pending,
+     * and conflicted ports are ignored.
+     *
+     * @param output Text received from the running process, typically stdout
+     * or stderr.
+     */
     fun accept(output: String) {
         if (output.isBlank()) return
 
@@ -138,6 +177,24 @@ class DevfilePortNotifier(
         }
     }
 
+    /**
+     * Resolves the public endpoint associated with the specified port and
+     * displays an IntelliJ notification when the endpoint is available.
+     *
+     * Retrieves the DevWorkspace endpoints and selects the endpoint matching
+     * the requested target port. Only public endpoints without a configured
+     * preview path are eligible for notifications.
+     *
+     * Uses the endpoint's existing URL when available; otherwise, resolves
+     * the public URL through the corresponding OpenShift Route.
+     *
+     * The notification provides an action to open the resolved URL in a browser.
+     *
+     * @param port Application port detected in the process output.
+     * @return `true` if the notification was submitted successfully,
+     * or `false` if the endpoint is unavailable, ineligible, conflicted,
+     * or the project/application is disposed.
+     */
     private fun showNotification(port: Int): Boolean {
         val endpoints = try {
             endpointProvider.getEndpoints()
@@ -191,47 +248,64 @@ class DevfilePortNotifier(
             return false
         }
 
-        app.invokeAndWait(
-            {
-                if (
-                    project.isDisposed ||
-                    port in conflictedPorts
-                ) {
-                    return@invokeAndWait
-                }
+        val notificationShown = AtomicBoolean(false)
 
-                val notification =
-                    NotificationGroupManager.getInstance()
-                        .getNotificationGroup("io.github.che.port")
-                        .createNotification(
-                            "Process ${endpoint.name} is now listening on port $port. Open it?",
-                            NotificationType.INFORMATION
-                        )
+        val notificationTask = Runnable {
+            if (project.isDisposed || port in conflictedPorts) {
+                return@Runnable
+            }
 
-                notification.addAction(
-                    NotificationAction.createSimpleExpiring("Open in new tab") {
-                        BrowserUtil.browse(url)
-                    }
+            val notification = NotificationGroupManager
+                .getInstance()
+                .getNotificationGroup("io.github.che.port")
+                .createNotification(
+                    "Process ${endpoint.name} is now listening on port $port. Open it?",
+                    NotificationType.INFORMATION
                 )
 
-                notifications.put(port, notification)?.expire()
+            notification.addAction(
+                NotificationAction.createSimpleExpiring("Open in new tab") {
+                    BrowserUtil.browse(url)
+                }
+            )
 
-                notification.notify(project)
-            },
+            notifications.put(port, notification)?.expire()
+
+            notification.notify(project)
+
+            notificationShown.set(true)
+
+            thisLogger().info(
+                "Port notification submitted: port=$port, url=$url"
+            )
+        }
+
+        app.invokeAndWait(
+            notificationTask,
             ModalityState.any()
         )
 
-        return true
+        return notificationShown.get()
     }
 
+    /**
+     * Stops background port notification processing and clears tracked ports
+     * and active notifications.
+     *
+     * Interrupts pending executor tasks before delegating cleanup to
+     * [clearAllPorts].
+     */
     fun dispose() {
         executor.shutdownNow()
-
-        detectedPorts.clear()
-        pendingPorts.clear()
-        conflictedPorts.clear()
+        clearAllPorts()
     }
 
+    /**
+     * Clears all tracked application ports and expires active notifications.
+     *
+     * Resets the detected, pending, and conflicted port collections and
+     * removes all stored notifications.
+     */
     fun clearAllPorts() {
         detectedPorts.clear()
         pendingPorts.clear()

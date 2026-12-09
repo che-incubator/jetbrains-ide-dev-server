@@ -16,13 +16,33 @@ import com.intellij.execution.configurations.ConfigurationTypeUtil
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
-import io.github.che.run.DevfileConfigurationType
-import io.github.che.run.DevfileRunConfiguration
+import io.github.che.execution.DevfileConfigurationType
+import io.github.che.execution.DevfileRunConfiguration
 
+
+/**
+ * Manages the discovery and synchronization of Devfile commands with IntelliJ
+ * Run Configurations for the current remote DevWorkspace.
+ *
+ * Discovers executable commands from the original Devfile and creates, updates,
+ * or removes the corresponding auto-generated run configurations.
+ *
+ * @property project The IntelliJ project associated with the current DevWorkspace.
+ */
 internal class DevfileCommandService(
     private val project: Project
 ) {
 
+    /**
+     * Refreshes Devfile commands and synchronizes them with IntelliJ Run Configurations.
+     *
+     * Command discovery is performed on a background thread to avoid blocking
+     * the IDE. Configuration synchronization is scheduled on the event dispatch
+     * thread and executed within a write action.
+     *
+     * If command discovery fails or the project has been disposed, synchronization
+     * is skipped.
+     */
     fun refreshCommands() {
         thisLogger().info("Devfile refreshCommands() invoked")
 
@@ -57,12 +77,17 @@ internal class DevfileCommandService(
     }
 
     /**
-     * Discovers commands from the original Devfile annotation
+     * Discovers executable commands from the original Devfile annotation
      * of the current remote DevWorkspace.
      *
-     * Returns null when discovery fails.
-     * Returns an empty list when discovery succeeds but no exec
-     * commands are present.
+     * Retrieves the workspace name and namespace, creates a Kubernetes API
+     * client, fetches the original Devfile content, and parses its executable
+     * commands.
+     *
+     * @return A list of discovered [DevfileCommand] instances, an empty list
+     * if discovery succeeds but no executable commands are present, or
+     * `null` if the workspace information, API client, or Devfile content
+     * is unavailable.
      */
     private fun discoverCommands(): List<DevfileCommand>? {
         thisLogger().info("Starting Devfile command discovery")
@@ -120,7 +145,16 @@ internal class DevfileCommandService(
     }
 
     /**
-     * Synchronizes remote commands with IntelliJ Run Configurations.
+     * Synchronizes discovered Devfile commands with the project's IntelliJ
+     * Run Configurations.
+     *
+     * Updates existing auto-generated configurations, creates configurations
+     * for newly discovered commands, and removes configurations associated
+     * with commands that are no longer present in the Devfile.
+     *
+     * User-created configurations are not modified or removed.
+     *
+     * @param commands The latest list of commands discovered from the Devfile.
      */
     private fun synchronizeConfigurations(
         commands: List<DevfileCommand>
@@ -202,6 +236,16 @@ internal class DevfileCommandService(
         )
     }
 
+    /**
+     * Updates an IntelliJ Devfile Run Configuration with the details
+     * of the specified Devfile command.
+     *
+     * Copies the command ID, display name, command line, component, and
+     * working directory into the configuration and marks it as auto-generated.
+     *
+     * @param configuration The run configuration to update.
+     * @param command The Devfile command providing the configuration details.
+     */
     private fun updateConfiguration(
         configuration: DevfileRunConfiguration,
         command: DevfileCommand

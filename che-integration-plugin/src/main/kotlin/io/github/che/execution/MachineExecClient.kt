@@ -9,7 +9,7 @@
  * Contributors:
  *   Red Hat, Inc. - initial API and implementation
  */
-package io.github.che.run
+package io.github.che.execution
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -28,8 +28,23 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Client for the machine-exec WebSocket protocol used by the Che IDE image.
- * This class must run in the IDE process that can reach machine-exec on 127.0.0.1:3333.
+ * Manages remote Devfile command execution through the machine-exec WebSocket API.
+ *
+ * Creates remote processes, attaches to their output streams, forwards standard
+ * output and error messages, handles process termination, and supports remote
+ * interruption.
+ *
+ * Uses a unique exit marker to capture the actual shell exit code because
+ * machine-exec exit notifications do not consistently provide one.
+ *
+ * The client also handles WebSocket lifecycle management, output buffering,
+ * JSON-RPC communication, and resource cleanup.
+ *
+ * @property output Callback invoked when remote process output is received.
+ * @property error Callback invoked when remote process error output is received.
+ * Defaults to [output] when no separate error callback is supplied.
+ * @property onExit Callback invoked when the remote process termination is reported.
+ * Receives the process exit code.
  */
 class MachineExecClient(
     private val output: (String) -> Unit,
@@ -55,13 +70,31 @@ class MachineExecClient(
     private val marker = "__CHE_EXEC_EXIT_${UUID.randomUUID().toString().replace("-", "")}__"
     private val outputLock = Any()
     private val outputTail = StringBuilder()
-
     @Volatile private var connectSocket: WebSocket? = null
     @Volatile private var attachSocket: WebSocket? = null
     @Volatile private var executionId: Int? = null
     @Volatile private var createLatch: CountDownLatch? = null
 
-    /** Creates the remote process and attaches the output stream. Returns after attach is open. */
+    /**
+     * Creates a remote process for the specified Devfile command and attaches
+     * to its output stream.
+     *
+     * Sends a JSON-RPC create request to machine-exec with the component,
+     * command, working directory, and process execution settings.
+     *
+     * Wraps the command in a shell expression that prints a unique exit marker
+     * containing the actual command exit code. Once the process ID is received,
+     * establishes an attachment WebSocket to stream the process output.
+     *
+     * Returns after the attachment connection has been initiated.
+     *
+     * @param commandLine Shell command to execute in the remote component.
+     * @param component DevWorkspace component in which the process should run.
+     * @param workingDir Optional working directory for remote command execution.
+     * @throws IllegalArgumentException if the command line or component is blank.
+     * @throws IllegalStateException if execution was cancelled, process creation
+     * fails, the response is invalid, or the creation request times out.
+     */
     fun start(commandLine: String, component: String, workingDir: String = "") {
         require(commandLine.isNotBlank()) { "Command line cannot be empty" }
         require(component.isNotBlank()) { "Devfile component cannot be empty" }
@@ -80,7 +113,7 @@ class MachineExecClient(
             putObject("identifier").put("machineName", component)
             putArray("cmd").add("/bin/sh").add("-c").add(wrappedCommand)
             put("type", "process")
-            put("tty", false)
+            put("tty", true)
             if (workingDir.isNotBlank()) put("cwd", workingDir)
         }
         val rpc = mapper.createObjectNode().apply {
@@ -138,11 +171,20 @@ class MachineExecClient(
                         val eventId = json["params"]?.get("id")?.asInt()
 
                         if (eventId == executionId) {
-                            error(
-                                "Remote process error: " +
-                                        "${json["params"]?.get("stack")?.asText() ?: text}\n"
-                            )
-                            reportExit(1)
+                            val detail = json["params"]?.get("stack")?.asText() ?: text
+
+                            thisLogger().warn("Machine-exec process event: $detail")
+
+                            val eventExitCode = Regex(
+                                """exit code\s+(\d+)""",
+                                RegexOption.IGNORE_CASE
+                            ).find(detail)?.groupValues?.get(1)?.toIntOrNull()
+
+                            val exitCode = remoteExitCode.get().takeIf { it >= 0 }
+                                ?: eventExitCode
+                                ?: 1
+
+                            reportExit(exitCode)
                         }
                         return
                     }
@@ -194,17 +236,38 @@ class MachineExecClient(
                 }
             }
 
+            override fun onFailure(
+                webSocket: WebSocket,
+                t: Throwable,
+                response: Response?
+            ) {
+                if (!stopped.get() && !exitReported.get()) {
+                    thisLogger().warn(
+                        "Machine-exec attach connection closed: ${t.message ?: "unknown error"}"
+                    )
 
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                createError.set("Machine-exec connection failed: ${t.message ?: "unknown error"}" +
-                    (response?.let { " (HTTP ${it.code})" } ?: ""))
-                latch.countDown()
+                    handleRemoteExit(
+                        remoteExitCode.get().takeIf { it >= 0 }
+                    )
+                }
             }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (executionId == null && !stopped.get()) {
-                    createError.compareAndSet(null, "Connect socket closed before create response: $code $reason")
-                    latch.countDown()
+            override fun onClosed(
+                webSocket: WebSocket,
+                code: Int,
+                reason: String
+            ) {
+                thisLogger().warn(
+                    "Machine-exec attach socket closed: code=$code, reason=$reason"
+                )
+
+                val exitCode = remoteExitCode.get()
+                if (exitCode >= 0) {
+                    handleRemoteExit(exitCode)
+                } else {
+                    thisLogger().warn(
+                        "No exit marker received; remote process termination is unconfirmed"
+                    )
                 }
             }
         })
@@ -219,6 +282,17 @@ class MachineExecClient(
         attach(processId)
     }
 
+    /**
+     * Establishes a WebSocket attachment to the specified remote process.
+     *
+     * Connects to the machine-exec attach endpoint and registers listeners
+     * for process output, stream closure, and connection failures.
+     *
+     * If execution has already been cancelled when the attachment opens,
+     * sends an interrupt byte and closes the connection.
+     *
+     * @param processId Identifier of the remote process returned by machine-exec.
+     */
     private fun attach(processId: Int) {
         val request = Request.Builder().url("$wsBaseUrl/attach/$processId").build()
         attachSocket = http.newWebSocket(request, object : WebSocketListener() {
@@ -229,7 +303,10 @@ class MachineExecClient(
                 }
             }
 
+            /** Forwards received text output to the exit-marker processing logic. */
             override fun onMessage(webSocket: WebSocket, text: String) = consumeOutput(text)
+
+            /** Decodes received binary output and forwards it to the output processing logic. */
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) = consumeOutput(bytes.utf8())
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -249,7 +326,13 @@ class MachineExecClient(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (!stopped.get()) {
-                    error("Machine-exec attach failed: ${t.message ?: "unknown error"}${response?.let { " (HTTP ${it.code})" } ?: ""}\n")
+
+                    val exitCode = remoteExitCode.get().takeIf { it >= 0 }
+
+                    if (exitCode != 0 && exitCode != 130) {
+                        error("Machine-exec attach failed: ${t.message ?: "unknown error"}${response?.let { " (HTTP ${it.code})" } ?: ""}\n")
+                    }
+
                     handleRemoteExit(
                         remoteExitCode.get().takeIf { it >= 0 }
                     )
@@ -258,6 +341,16 @@ class MachineExecClient(
         })
     }
 
+    /**
+     * Processes remote process output while detecting the unique exit marker.
+     *
+     * Buffers incoming output chunks to handle markers split across multiple
+     * WebSocket frames. Normal process output is forwarded through [output],
+     * while the exit marker is consumed internally and its exit code is stored
+     * in [remoteExitCode].
+     *
+     * @param chunk Text received from the remote process attachment stream.
+     */
     private fun consumeOutput(chunk: String) {
         synchronized(outputLock) {
             outputTail.append(chunk)
@@ -272,9 +365,10 @@ class MachineExecClient(
                     output(all.take(match.range.first))
                 }
 
-                remoteExitCode.set(
-                    match.groupValues[1].toIntOrNull() ?: 1
-                )
+                val exitCode = match.groupValues[1].toIntOrNull() ?: 1
+                remoteExitCode.set(exitCode)
+
+                thisLogger().info("Remote command exit marker received: $exitCode")
 
                 outputTail.setLength(0)
                 return
@@ -311,6 +405,12 @@ class MachineExecClient(
         }
     }
 
+    /**
+     * Flushes any remaining buffered process output to the output callback.
+     *
+     * Used when the remote process attachment is closed so that trailing
+     * output is not lost.
+     */
     private fun flushOutputTail() {
         synchronized(outputLock) {
             if (outputTail.isNotEmpty()) output(outputTail.toString())
@@ -318,6 +418,14 @@ class MachineExecClient(
         }
     }
 
+    /**
+     * Reports remote process termination exactly once.
+     *
+     * Invokes the [onExit] callback with the resolved exit code and closes
+     * the process attachment and connection WebSockets.
+     *
+     * @param code Exit code reported for the remote process.
+     */
     private fun reportExit(code: Int) {
         if (!exitReported.compareAndSet(false, true)) return
 
@@ -329,7 +437,15 @@ class MachineExecClient(
         connectSocket?.close(1000, "Process terminated")
     }
 
-    /** Sends the interrupt byte before closing the attachment channel (the PR #121 behavior). */
+    /**
+     * Requests interruption of the remote Devfile process.
+     *
+     * Sends the Ctrl+C interrupt byte (`\u0003`) through the process attachment
+     * WebSocket. The stopped flag prevents duplicate interruption requests.
+     *
+     * Does not immediately report process termination; the remote process
+     * lifecycle callbacks remain responsible for confirming termination.
+     */
     fun stop() {
         if (!stopped.compareAndSet(false, true)) return
 
@@ -347,6 +463,17 @@ class MachineExecClient(
         }
     }
 
+    /**
+     * Resolves the final exit code and handles remote process termination.
+     *
+     * Prefers the exit code parsed from the command's exit marker, then uses
+     * the exit code supplied by the machine-exec event. If execution was
+     * stopped or no exit code is available, uses the fallback exit code `1`.
+     *
+     * Flushes buffered output before reporting termination.
+     *
+     * @param eventCode Optional exit code supplied by a machine-exec event.
+     */
     private fun handleRemoteExit(eventCode: Int? = null) {
         flushOutputTail()
 
@@ -362,6 +489,14 @@ class MachineExecClient(
         reportExit(exitCode)
     }
 
+    /**
+     * Releases WebSocket and HTTP resources owned by this client.
+     *
+     * Closes active WebSocket connections, shuts down the OkHttp dispatcher
+     * executor, and evicts all connections from the connection pool.
+     *
+     * Disposal is performed only once.
+     */
     fun dispose() {
         if (!disposed.compareAndSet(false, true)) return
         attachSocket?.close(1000, "Execution completed")
