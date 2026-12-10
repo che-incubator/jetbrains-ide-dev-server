@@ -53,6 +53,12 @@ class DevfilePortNotifier(
     private val executor = Executors.newSingleThreadExecutor()
     private val notifications = ConcurrentHashMap<Int, Notification>()
 
+    private enum class PortExposure {
+        PUBLIC,
+        PRIVATE,
+        UNKNOWN
+    }
+
     /**
      * Regular expressions used to detect application listening ports in process output.
      *
@@ -60,10 +66,8 @@ class DevfilePortNotifier(
      * loopback, or wildcard-address listening URLs.
      */
     private val patterns = listOf(
-        Regex("""(?i)\b(?:port|listening on port)\s*[:=]?\s*(\d{2,5})\b"""),
-        Regex(
-            """(?i)\blistening\s+(?:on|at)\s+https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0):(\d{2,5})"""
-        )
+        Regex("""(?i)\bport\s*[:=]?\s*(\d{2,5})\b"""),
+        Regex("""(?i)\blistening\s+(?:on|at)\s+https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0):(\d{2,5})""")
     )
 
     /**
@@ -122,6 +126,12 @@ class DevfilePortNotifier(
                 if (port !in 1..65535) continue
                 if (port in conflictedPorts) continue
                 if (port in detectedPorts) continue
+                if (port in pendingPorts) continue
+
+                if (isPrivatePort(port)) {
+                    thisLogger().info("Skipping notification for private port $port")
+                    continue
+                }
 
                 if (!pendingPorts.add(port)) continue
 
@@ -140,28 +150,34 @@ class DevfilePortNotifier(
                                 return@execute
                             }
 
+                            if (isPrivatePort(port)) {
+                                thisLogger().info(
+                                    "Skipping notification for private port $port"
+                                )
+                                return@execute
+                            }
+
                             if (showNotification(port)) {
                                 detectedPorts.add(port)
 
                                 thisLogger().info(
                                     "Port notification displayed for $port"
                                 )
-
                                 return@execute
                             }
 
                             thisLogger().info(
-                                "Endpoint not ready for port $port. " +
-                                        "Retry ${attempt + 1}/10"
+                                "Endpoint not ready for port $port. Retry ${attempt + 1}/10"
                             )
 
-                            Thread.sleep(2000)
+                            if (attempt < 9) {
+                                Thread.sleep(2000)
+                            }
                         }
 
                         thisLogger().warn(
                             "Unable to display notification for port $port"
                         )
-
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
                     } catch (t: Throwable) {
@@ -174,6 +190,30 @@ class DevfilePortNotifier(
                     }
                 }
             }
+        }
+    }
+
+    private fun isPrivatePort(port: Int): Boolean {
+        return getPortExposure(port) == PortExposure.PRIVATE
+    }
+
+    private fun getPortExposure(port: Int): PortExposure {
+        return try {
+            val endpoint = endpointProvider.getEndpoints()
+                .firstOrNull { it.targetPort == port }
+                ?: return PortExposure.UNKNOWN
+
+            if (endpoint.exposure.equals("public", ignoreCase = true)) {
+                PortExposure.PUBLIC
+            } else {
+                PortExposure.PRIVATE
+            }
+        } catch (t: Exception) {
+            thisLogger().warn(
+                "Unable to determine endpoint exposure for port $port",
+                t
+            )
+            PortExposure.UNKNOWN
         }
     }
 
