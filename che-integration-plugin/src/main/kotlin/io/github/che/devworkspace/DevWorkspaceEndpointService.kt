@@ -14,17 +14,14 @@ package io.github.che.devworkspace
 import com.fasterxml.jackson.databind.ObjectMapper
 
 /**
- * Represents an endpoint exposed by a Devfile container component.
+ * Represents an endpoint exposed by a Devfile component.
  *
- * Contains the endpoint name, target port, communication protocol,
- * exposure configuration, and optional URL and path attributes.
- *
- * @property name Name of the endpoint.
- * @property targetPort Port on which the endpoint is exposed.
- * @property protocol Communication protocol used by the endpoint, such as HTTP or HTTPS.
- * @property url Optional public URL provided through the DevWorkspace endpoint attributes.
- * @property exposure Exposure configuration of the endpoint, such as public or internal.
- * @property path Optional endpoint path provided through the DevWorkspace endpoint attributes.
+ * @property name Endpoint name.
+ * @property targetPort Exposed port.
+ * @property protocol Communication protocol.
+ * @property url Optional public URL.
+ * @property exposure Endpoint exposure type.
+ * @property path Optional endpoint path.
  */
 data class DevfileEndpoint(
     val name: String,
@@ -36,37 +33,20 @@ data class DevfileEndpoint(
 )
 
 /**
- * Extracts endpoint definitions from a DevWorkspace resource represented as JSON.
+ * Extracts endpoints from DevWorkspace JSON.
  *
- * Reads container components and their endpoint definitions from the
- * DevWorkspace specification, validates endpoint names and target ports,
- * and extracts optional endpoint URL and path attributes.
- *
- * @property objectMapper Jackson [ObjectMapper] used to parse DevWorkspace JSON.
+ * @property objectMapper Jackson JSON mapper.
  */
 class DevWorkspaceEndpointService(
     private val objectMapper: ObjectMapper = ObjectMapper()
 ) {
 
     /**
-     * Extracts valid endpoints from the supplied DevWorkspace JSON.
+     * Extracts valid container endpoints from DevWorkspace JSON.
      *
-     * Traverses the components under `spec.template.components` and processes
-     * endpoints declared by container components. Components without a container
-     * definition and containers without an endpoint array are skipped.
-     *
-     * An endpoint is skipped if its name is blank or its target port is outside
-     * the valid TCP/UDP port range of 1 to 65535.
-     *
-     * Optional URL and path values are extracted from the endpoint attributes:
-     * - `controller.devfile.io/endpoint-url`
-     * - `controller.devfile.io/endpoint-path`
-     *
-     * @param devWorkspaceJson JSON representation of the DevWorkspace resource.
-     * @return A list of valid [DevfileEndpoint] instances, or an empty list
-     * if no valid container endpoints are found.
-     * @throws com.fasterxml.jackson.core.JsonProcessingException if the JSON
-     * content cannot be parsed.
+     * @param devWorkspaceJson DevWorkspace resource JSON.
+     * @return List of valid endpoints.
+     * @throws com.fasterxml.jackson.core.JsonProcessingException if JSON parsing fails.
      */
     fun getEndpoints(devWorkspaceJson: String): List<DevfileEndpoint> {
         val root = objectMapper.readTree(devWorkspaceJson)
@@ -103,13 +83,6 @@ class DevWorkspaceEndpointService(
 
                 val attributes = endpoint.path("attributes")
 
-                /**
-                 * Retrieves a non-blank string value from the endpoint attributes.
-                 *
-                 * @param key Attribute key to look up.
-                 * @return The attribute value, or `null` if the attribute is
-                 * missing, null, or blank.
-                 */
                 fun attribute(key: String): String? =
                     attributes.path(key)
                         .takeUnless { it.isMissingNode || it.isNull }

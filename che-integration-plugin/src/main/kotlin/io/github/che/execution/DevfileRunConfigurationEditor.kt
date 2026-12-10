@@ -20,14 +20,7 @@ import javax.swing.JPanel
 import javax.swing.JTextField
 
 /**
- * Provides the settings editor UI for configuring an IntelliJ Devfile
- * Run Configuration.
- *
- * Displays editable fields for the Devfile command ID, command line,
- * component, and working directory.
- *
- * Loads values from an existing [DevfileRunConfiguration] when the editor
- * is opened and applies user modifications back to the configuration.
+ * Settings editor for Devfile Run Configurations.
  */
 class DevfileRunConfigurationEditor :
     SettingsEditor<RunConfiguration>() {
@@ -38,12 +31,9 @@ class DevfileRunConfigurationEditor :
     private val workingDir = JTextField()
 
     /**
-     * Creates and lays out the Devfile Run Configuration editor UI.
+     * Creates the configuration editor UI.
      *
-     * Displays labeled input fields for the command ID, command line,
-     * component, and working directory using a two-column grid layout.
-     *
-     * @return The Swing component containing the configuration editor fields.
+     * @return Swing component containing the editor fields.
      */
     override fun createEditor(): JComponent =
         JPanel(GridLayout(0, 2, 8, 8)).apply {
@@ -58,16 +48,9 @@ class DevfileRunConfigurationEditor :
         }
 
     /**
-     * Populates the editor fields from the supplied Run Configuration.
+     * Loads configuration values into the editor fields.
      *
-     * Copies the command ID, command line, component, and working directory
-     * from the [DevfileRunConfiguration] into their corresponding input fields.
-     *
-     * Does nothing if the supplied configuration is not a
-     * [DevfileRunConfiguration].
-     *
-     * @param configuration The Run Configuration whose values should
-     * be displayed in the editor.
+     * @param configuration Configuration to load.
      */
     override fun resetEditorFrom(configuration: RunConfiguration) {
         val devfileConfiguration =
@@ -81,17 +64,9 @@ class DevfileRunConfigurationEditor :
     }
 
     /**
-     * Applies the values entered in the editor to the supplied Run Configuration.
+     * Applies editor values to the configuration.
      *
-     * Copies the command ID, command line, component, and working directory
-     * from the input fields into the corresponding configuration properties.
-     * Leading and trailing whitespace is removed from the command ID and
-     * component fields.
-     *
-     * Does nothing if the supplied configuration is not a
-     * [DevfileRunConfiguration].
-     *
-     * @param configuration The Run Configuration to update with the editor values.
+     * @param configuration Configuration to update.
      */
     override fun applyEditorTo(configuration: RunConfiguration) {
         val devfileConfiguration =

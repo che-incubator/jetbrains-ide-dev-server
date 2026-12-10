@@ -19,20 +19,12 @@ import io.kubernetes.client.openapi.ApiClient
 import io.kubernetes.client.openapi.apis.CustomObjectsApi
 
 /**
- * Resolves DevWorkspace endpoints and their corresponding public URLs.
+ * Resolves DevWorkspace endpoints using Kubernetes and OpenShift Routes.
  *
- * Retrieves endpoint information from the DevWorkspace custom resource and,
- * when an endpoint does not provide a URL directly, resolves its public URL
- * using the associated OpenShift Route.
- *
- * @property apiClient Kubernetes API client used to access DevWorkspace
- * and OpenShift custom resources.
- * @property namespace Namespace containing the DevWorkspace.
- * @property devWorkspaceName Name of the DevWorkspace whose endpoints are resolved.
- * @property endpointService Service responsible for extracting endpoint
- * information from DevWorkspace resource content.
- *
- * @throws IllegalStateException if the DevWorkspace namespace or name is missing.
+ * @property apiClient Kubernetes API client.
+ * @property namespace DevWorkspace namespace.
+ * @property devWorkspaceName DevWorkspace name.
+ * @property endpointService Service for extracting endpoint information.
  */
 class DevWorkspaceEndpointProvider(
     private val apiClient: ApiClient,
@@ -42,39 +34,24 @@ class DevWorkspaceEndpointProvider(
         DevWorkspaceEndpointService()
 ) {
 
-    /**
-     * Validated namespace of the current DevWorkspace.
-     *
-     * @throws IllegalStateException if the namespace is null or blank.
-     */
     private val workspaceNamespace = namespace
         ?.takeIf { it.isNotBlank() }
         ?: error("DevWorkspace namespace is not available")
 
-    /**
-     * Validated name of the current DevWorkspace.
-     *
-     * @throws IllegalStateException if the DevWorkspace name is null or blank.
-     */
     private val workspaceName = devWorkspaceName
         ?.takeIf { it.isNotBlank() }
         ?: error("DevWorkspace name is not available")
 
-    /** Jackson mapper used to convert Kubernetes resource objects to JSON. */
     private val objectMapper = ObjectMapper()
 
-    /** Lazily initialized Kubernetes API for accessing custom resources. */
     private val customObjectsApi by lazy {
         CustomObjectsApi(apiClient)
     }
 
     /**
-     * Retrieves the endpoints declared in the current DevWorkspace.
+     * Retrieves endpoints declared in the DevWorkspace.
      *
-     * Fetches the DevWorkspace custom resource from the Kubernetes API,
-     * converts it to JSON, and delegates endpoint extraction to [endpointService].
-     *
-     * @return The list of [DevfileEndpoint] instances declared in the DevWorkspace.
+     * @return List of DevWorkspace endpoints.
      * @throws ApiException if the Kubernetes API request fails.
      */
     fun getEndpoints(): List<DevfileEndpoint> {
@@ -94,22 +71,13 @@ class DevWorkspaceEndpointProvider(
     }
 
     /**
-     * Resolves the public URL for a DevWorkspace endpoint.
+     * Resolves an endpoint URL using its DevWorkspace endpoint or OpenShift Route.
      *
-     * First checks whether the matching DevWorkspace endpoint already provides
-     * a URL. If no URL is available, retrieves the DevWorkspace ID and searches
-     * the namespace's OpenShift Routes for a route matching the expected
-     * workspace service, component, target port, and endpoint name.
-     *
-     * The returned URL uses HTTPS when the specified protocol is `https`;
-     * otherwise, it uses HTTP.
-     *
-     * @param component Name of the Devfile component exposing the endpoint.
-     * @param targetPort Port exposed by the endpoint and targeted by the route.
-     * @param endpointName Name of the DevWorkspace endpoint.
-     * @param protocol Endpoint protocol used to determine the URL scheme.
-     * @return The resolved public endpoint URL, or `null` if the workspace ID
-     * or a matching OpenShift Route cannot be found.
+     * @param component Devfile component name.
+     * @param targetPort Endpoint target port.
+     * @param endpointName Endpoint name.
+     * @param protocol Endpoint protocol.
+     * @return Resolved public URL, or null if no matching route is found.
      * @throws ApiException if a Kubernetes API request fails.
      */
     fun getEndpointUrl(
@@ -119,7 +87,7 @@ class DevWorkspaceEndpointProvider(
         protocol: String
     ): String? {
 
-        // First check whether the DevWorkspace endpoint already provides a URL.
+        // Use the endpoint URL when available.
         val endpoint = getEndpoints().firstOrNull {
             it.targetPort == targetPort &&
                     it.name == endpointName

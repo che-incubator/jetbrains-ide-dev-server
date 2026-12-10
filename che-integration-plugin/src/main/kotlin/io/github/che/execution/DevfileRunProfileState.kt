@@ -26,21 +26,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Manages the execution lifecycle of a Devfile command as an IntelliJ Run Configuration.
+ * Executes Devfile commands in a remote DevWorkspace.
  *
- * Executes the configured command inside the remote DevWorkspace through
- * [MachineExecClient] and exposes its output through the IntelliJ Run Console.
- *
- * Handles process termination, remote command interruption, application port
- * detection, endpoint notifications, and resource cleanup.
- *
- * @property project IntelliJ project associated with the command execution.
- * @property commandId Unique identifier of the Devfile command being executed.
- * @property commandLine Shell command to execute inside the remote DevWorkspace.
- * @property component Devfile component in which the command should run.
- * @property workingDir Working directory used for remote command execution.
- * @property endpointProvider Provider responsible for retrieving DevWorkspace
- * endpoints and resolving their public URLs.
+ * @property project Associated IntelliJ project.
+ * @property commandId Devfile command identifier.
+ * @property commandLine Command to execute.
+ * @property component Devfile execution component.
+ * @property workingDir Remote working directory.
+ * @property endpointProvider DevWorkspace endpoint provider.
  */
 class DevfileRunProfileState(
     private val project: Project,
@@ -52,19 +45,11 @@ class DevfileRunProfileState(
 ) : RunProfileState {
 
     /**
-     * Starts the Devfile command and creates the IntelliJ execution result.
+     * Starts remote command execution and creates the execution result.
      *
-     * Initializes the process handler, Run Console, machine-exec client,
-     * and port notifier. Connects process output to the console and port
-     * detection service, and performs command execution asynchronously
-     * on a background thread.
-     *
-     * Registers cleanup logic to release resources when the remote process
-     * terminates or execution fails.
-     *
-     * @param executor Executor responsible for the requested execution mode.
-     * @param runner Program runner initiating the execution.
-     * @return The execution result containing the Run Console and process handler.
+     * @param executor Execution mode.
+     * @param runner Program runner.
+     * @return Execution result containing the console and process handler.
      */
     override fun execute(
         executor: Executor,
@@ -89,13 +74,6 @@ class DevfileRunProfileState(
             endpointProvider = endpointProvider
         )
 
-        /**
-         * Releases resources associated with the current command execution.
-         *
-         * Ensures cleanup is performed only once, clears tracked application
-         * ports, disposes the port notifier, and disposes the machine-exec client
-         * if it has been initialized.
-         */
         fun cleanup() {
             if (!cleanupStarted.compareAndSet(false, true)) return
 

@@ -20,11 +20,7 @@ import com.intellij.openapi.util.NotNullLazyValue
 import com.intellij.icons.AllIcons
 
 /**
- * Defines the IntelliJ Run Configuration type for executing commands
- * declared in an Eclipse Che Devfile.
- *
- * Registers [DevfileConfigurationFactory] to create Devfile-based
- * run configurations in the IDE.
+ * IntelliJ Run Configuration type for Devfile commands.
  */
 class DevfileConfigurationType : ConfigurationTypeBase(
     ID,
@@ -37,11 +33,6 @@ class DevfileConfigurationType : ConfigurationTypeBase(
         addFactory(DevfileConfigurationFactory(this))
     }
 
-    /**
-     * Returns the configuration factories registered for this configuration type.
-     *
-     * @return An array of [ConfigurationFactory] instances.
-     */
     override fun getConfigurationFactories(): Array<ConfigurationFactory> {
         return super.getConfigurationFactories()
     }
@@ -53,40 +44,22 @@ class DevfileConfigurationType : ConfigurationTypeBase(
 }
 
 /**
- * Factory responsible for creating Devfile Run Configuration instances.
- *
- * Provides the default template configuration used by IntelliJ when
- * creating a new Devfile Run Configuration.
- *
- * @property type The configuration type associated with this factory.
+ * Creates IntelliJ Run Configurations for Devfile commands.
  */
 private class DevfileConfigurationFactory(
     type: ConfigurationType
 ) : ConfigurationFactory(type) {
 
-    /**
-     * Returns the unique identifier of this configuration factory.
-     *
-     * @return The factory identifier defined by [DevfileConfigurationType.FACTORY_ID].
-     */
     override fun getId(): String =
         DevfileConfigurationType.FACTORY_ID
 
-    /**
-     * Returns the display name of this configuration factory.
-     *
-     * @return The name displayed by IntelliJ for this factory.
-     */
     override fun getName(): String = "Devfile"
 
     /**
-     * Creates the default template configuration for Devfile commands.
+     * Creates the default Devfile Run Configuration template.
      *
-     * IntelliJ uses this template when a user creates a new Devfile
-     * Run Configuration.
-     *
-     * @param project The IntelliJ project associated with the configuration.
-     * @return A new [DevfileRunConfiguration] template instance.
+     * @param project Associated IntelliJ project.
+     * @return New Devfile Run Configuration.
      */
     override fun createTemplateConfiguration(
         project: Project
@@ -98,13 +71,5 @@ private class DevfileConfigurationFactory(
         )
     }
 
-    /**
-     * Determines whether this configuration factory is applicable
-     * to the specified project.
-     *
-     * @param project The IntelliJ project to check.
-     * @return Always `true`, indicating that Devfile configurations
-     * are available for all projects.
-     */
     override fun isApplicable(project: Project): Boolean = true
 }

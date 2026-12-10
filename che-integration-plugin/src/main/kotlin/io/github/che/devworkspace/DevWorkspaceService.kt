@@ -19,13 +19,9 @@ import io.kubernetes.client.openapi.ApiClient
 import io.kubernetes.client.util.generic.dynamic.DynamicKubernetesApi
 
 /**
- * Provides access to DevWorkspace custom resources through the Kubernetes API.
+ * Provides access to DevWorkspace custom resources.
  *
- * Retrieves DevWorkspace resources, extracts the original Devfile YAML stored
- * in workspace annotations, and provides access to commands defined in the
- * resolved workspace specification.
- *
- * @property apiClient Kubernetes API client used to communicate with the cluster.
+ * @property apiClient Kubernetes API client.
  */
 internal class DevWorkspaceService(
     apiClient: ApiClient
@@ -40,14 +36,9 @@ internal class DevWorkspaceService(
             object : TypeReference<Map<String, Any?>>() {}
 
         /**
-         * Creates and configures a Jackson [ObjectMapper] for DevWorkspace
-         * resource deserialization.
+         * Creates a Jackson mapper with optional Kotlin module support.
          *
-         * Attempts to register the Jackson Kotlin module dynamically so Kotlin
-         * types can be handled correctly. If the module is unavailable or
-         * registration fails, the mapper is returned without it.
-         *
-         * @return A configured Jackson [ObjectMapper].
+         * @return Configured ObjectMapper.
          */
         private fun createObjectMapper(): ObjectMapper {
             val mapper = ObjectMapper()
@@ -77,18 +68,12 @@ internal class DevWorkspaceService(
     )
 
     /**
-     * Retrieves a DevWorkspace resource from the specified namespace.
+     * Retrieves a DevWorkspace resource.
      *
-     * Fetches the resource using its namespace and name, validates the API
-     * response, and converts the returned resource into a string-keyed map.
-     *
-     * @param namespace Kubernetes namespace containing the DevWorkspace.
-     * @param name Name of the DevWorkspace resource.
-     * @return The DevWorkspace resource represented as a map.
-     * @throws IllegalStateException if the API response is unsuccessful
-     * or does not contain a resource object.
-     * @throws com.fasterxml.jackson.core.JsonProcessingException if the
-     * resource cannot be deserialized.
+     * @param namespace Kubernetes namespace.
+     * @param name DevWorkspace name.
+     * @return DevWorkspace resource as a map.
+     * @throws IllegalStateException if the API response is unsuccessful or empty.
      */
     fun getWorkspace(
         namespace: String,
@@ -111,18 +96,11 @@ internal class DevWorkspaceService(
     }
 
     /**
-     * Retrieves the original Devfile YAML stored in the DevWorkspace annotation.
+     * Retrieves the original Devfile YAML from the workspace annotation.
      *
-     * Reads the DevWorkspace resource and extracts the content associated with
-     * the [DEVFILE_ANNOTATION] metadata annotation.
-     *
-     * Returns `null` if the annotation is missing, null, or contains blank content.
-     *
-     * @param namespace Kubernetes namespace containing the DevWorkspace.
-     * @param name Name of the DevWorkspace resource.
-     * @return The original Devfile YAML content, or `null` if the annotation
-     * is unavailable or blank.
-     * @throws IllegalStateException if the DevWorkspace resource cannot be retrieved.
+     * @param namespace Kubernetes namespace.
+     * @param name DevWorkspace name.
+     * @return Devfile YAML, or null if unavailable or blank.
      */
     fun getDevfileContent(
         namespace: String,
@@ -147,19 +125,11 @@ internal class DevWorkspaceService(
     }
 
     /**
-     * Retrieves commands from the resolved DevWorkspace specification.
+     * Retrieves resolved commands from the DevWorkspace specification.
      *
-     * Extracts commands from `spec.template.commands` in the DevWorkspace
-     * resource. These are resolved workspace commands and may include
-     * additional commands injected by the workspace platform.
-     *
-     * Each command is returned as a map with string keys.
-     *
-     * @param namespace Kubernetes namespace containing the DevWorkspace.
-     * @param name Name of the DevWorkspace resource.
-     * @return A list of resolved workspace commands, or an empty list if
-     * the commands section is missing or contains no valid command maps.
-     * @throws IllegalStateException if the DevWorkspace resource cannot be retrieved.
+     * @param namespace Kubernetes namespace.
+     * @param name DevWorkspace name.
+     * @return List of resolved workspace commands.
      */
     fun getCommands(
         namespace: String,
