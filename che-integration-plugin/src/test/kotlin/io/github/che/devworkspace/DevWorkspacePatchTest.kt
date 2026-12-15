@@ -54,7 +54,7 @@ class DevWorkspacePatchTest {
     fun setUp() {
         mockGenericApi = mockk(relaxed = true)
         mapper = ObjectMapper()
-        devWorkspacePatch = DevWorkspacePatch(mockGenericApi, mapper)
+        devWorkspacePatch = DevWorkspacePatch.create(mockGenericApi, mapper)
     }
 
     @AfterEach
