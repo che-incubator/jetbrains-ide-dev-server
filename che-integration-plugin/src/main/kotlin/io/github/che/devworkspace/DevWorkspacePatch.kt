@@ -11,15 +11,12 @@
  */
 package io.github.che.devworkspace
 
-import com.fasterxml.jackson.core.type.TypeReference
-import com.fasterxml.jackson.databind.Module
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.intellij.openapi.diagnostic.thisLogger
+import io.github.che.Json
 import io.kubernetes.client.custom.V1Patch
 import io.kubernetes.client.openapi.ApiClient
-import io.kubernetes.client.openapi.ApiException
 import io.kubernetes.client.util.generic.dynamic.DynamicKubernetesApi
-import io.kubernetes.client.util.generic.options.PatchOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.nio.charset.StandardCharsets
@@ -43,18 +40,18 @@ import java.util.concurrent.CancellationException
  * - version: v1alpha2
  * - resource: devworkspaces
  *
- * @param genericApi the kubernetes api to operate on
- * @param mapper the mapper used to read the DevWorkspace and write the patch
+ * The [DevWorkspaceApi] is created from a [DynamicKubernetesApi] through the public
+ * constructor, or from an [ApiClient] through [create].
+ *
+ * @param api the DevWorkspace API this patch operates on
+ * @param mapper the mapper used to write the patch
  */
-internal class DevWorkspacePatch(
-    private val genericApi: DynamicKubernetesApi,
+internal class DevWorkspacePatch private constructor(
+    private val api: DevWorkspaceApi,
     private val mapper: ObjectMapper
 ) {
 
     companion object {
-        private const val API_GROUP = "workspace.devfile.io"
-        private const val API_VERSION = "v1alpha2"
-        private const val RESOURCE_PLURAL = "devworkspaces"
         private const val RESTART_ANNOTATION_KEY = "che.eclipse.org/restart-in-progress"
         private const val PENDING_TEMPLATE_ANNOTATION_KEY = "che.eclipse.org/pending-devfile-template"
         private const val TEMPLATE_PAYLOAD_VERSION = 1
@@ -68,27 +65,6 @@ internal class DevWorkspacePatch(
         /** Length of the restart marker value. The Gateway matches the fixed string `true` exactly. */
         private const val RESTART_VALUE_BYTES = 4
 
-        private val WORKSPACE_TYPE = object : TypeReference<Map<String, Any?>>() {}
-
-        /**
-         * Creates an ObjectMapper using the IDE's Jackson classes and registers the Kotlin module.
-         * This avoids classloader conflicts by using IDE's Jackson core classes.
-         *
-         * @return [ObjectMapper]
-         */
-        private fun createObjectMapper(): ObjectMapper {
-            val mapper = ObjectMapper()
-            try {
-                // avoid jackson instantiation issues
-                val kotlinModuleClass = Class.forName("com.fasterxml.jackson.module.kotlin.KotlinModule")
-                val kotlinModule = kotlinModuleClass.getDeclaredConstructor().newInstance()
-                mapper.registerModule(kotlinModule as Module)
-            } catch (e: Exception) {
-                thisLogger().warn("Failed to register Kotlin module, continuing without it", e)
-            }
-            return mapper
-        }
-
         /**
          * Escapes a string for use in a JSON Pointer path according to RFC 6901.
          * - "~" is replaced with "~0"
@@ -100,15 +76,27 @@ internal class DevWorkspacePatch(
         private fun escapeJsonPointer(key: String): String {
             return key.replace("~", "~0").replace("/", "~1")
         }
-    }
 
-    /**
-     * @param apiClient kubernetes client to use in the dynamic kubernetes api
-     */
-    constructor(apiClient: ApiClient) : this(
-        DynamicKubernetesApi(API_GROUP, API_VERSION, RESOURCE_PLURAL, apiClient),
-        createObjectMapper()
-    )
+        /**
+         * Creates a patch operating on the DevWorkspace API reached through [apiClient].
+         *
+         * @param apiClient kubernetes client to use in the dynamic kubernetes api
+         */
+        fun create(apiClient: ApiClient): DevWorkspacePatch =
+            DevWorkspacePatch(DevWorkspaceApi.create(apiClient), Json.mapper)
+
+        /**
+         * Creates a patch injecting the given kubernetes [genericApi]. Used by tests.
+         *
+         * @param genericApi the kubernetes api to operate on
+         * @param mapper the mapper used to write the patch
+         */
+        internal fun create(
+            genericApi: DynamicKubernetesApi,
+            mapper: ObjectMapper = Json.mapper
+        ): DevWorkspacePatch =
+            DevWorkspacePatch(DevWorkspaceApi.create(genericApi, mapper), mapper)
+    }
 
     /**
      * The restart request prepared for confirmation.
@@ -143,7 +131,7 @@ internal class DevWorkspacePatch(
         return try {
             withContext(Dispatchers.IO) {
                 val devfile = DevfileTemplate.parse(devfileContent)
-                val workspace = readWorkspace(namespace, name)
+                val workspace = api.read(namespace, name)
                 val currentTemplate = findMap(workspace, "spec", "template")
                 val nextTemplate = devfile.toTemplate(currentTemplate)
                 ensureAnnotationsFit(workspace, buildTemplatePayload(nextTemplate))
@@ -188,7 +176,7 @@ internal class DevWorkspacePatch(
         try {
             withContext(Dispatchers.IO) {
                 val devfile = DevfileTemplate.parse(devfileContent)
-                val workspace = readWorkspace(namespace, name)
+                val workspace = api.read(namespace, name)
                 val payload = buildTemplatePayload(
                     devfile.toTemplate(findMap(workspace, "spec", "template"))
                 )
@@ -201,7 +189,7 @@ internal class DevWorkspacePatch(
                 )
 
                 thisLogger().info("Publishing devfile and restart annotation to $namespace/$name")
-                patch(namespace, name, patchBody, V1Patch.PATCH_FORMAT_JSON_PATCH)
+                api.patch(namespace, name, patchBody, V1Patch.PATCH_FORMAT_JSON_PATCH)
             }
         } catch (e: CancellationException) {
             throw e
@@ -329,28 +317,6 @@ internal class DevWorkspacePatch(
         return operations
     }
 
-    /**
-     * Reads the DevWorkspace that is patched.
-     *
-     * @throws ApiException if the Kubernetes API call fails.
-     */
-    @Throws(ApiException::class)
-    private fun readWorkspace(namespace: String, name: String): Map<String, Any?> {
-        val response = genericApi.get(namespace, name)
-        if (!response.isSuccess) {
-            val status = response.status
-            throw ApiException(
-                "Could not read $namespace/$name: ${describe(status?.message, status?.code)}",
-                status?.code ?: 0,
-                null,
-                null
-            )
-        }
-        val workspace = response.`object`
-            ?: throw IllegalStateException("Empty response while reading $namespace/$name")
-        return mapper.readValue(workspace.raw.toString(), WORKSPACE_TYPE)
-    }
-
     private fun resourceVersionOf(workspace: Map<String, Any?>): String? {
         return findMap(workspace, "metadata")?.get("resourceVersion") as? String
     }
@@ -366,58 +332,4 @@ internal class DevWorkspacePatch(
         return (current as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value }
     }
 
-    /**
-     * Performs a patch operation on a DevWorkspace custom resource.
-     *
-     * @param namespace The namespace of the DevWorkspace.
-     * @param name The name of the DevWorkspace.
-     * @param patchBody The patch body, which can be a String or any object that can be serialized to JSON.
-     * @param patchFormat The patch format (JSON Patch, Strategic Merge Patch, etc.)
-     * @throws ApiException if the Kubernetes API call fails.
-     */
-    @Throws(ApiException::class)
-    private fun patch(namespace: String, name: String, patchBody: Any, patchFormat: String) {
-        val v1Patch = V1Patch(serialize(patchBody))
-
-        thisLogger().info("Patching DevWorkspace $namespace/$name using $patchFormat")
-        val response = genericApi.patch(
-            namespace,
-            name,
-            patchFormat,
-            v1Patch,
-            PatchOptions()
-        )
-
-        if (!response.isSuccess) {
-            val status = response.status
-            throw ApiException(
-                "Could not patch $namespace/$name: ${describe(status?.message, status?.code)}",
-                status?.code ?: 0,
-                null,
-                null
-            )
-        }
-        thisLogger().info("Successfully patched DevWorkspace $namespace/$name")
-    }
-
-    /**
-     * Turns an API status into a message the user can act on.
-     */
-    private fun describe(message: String?, code: Int?): String {
-        val reason = message ?: "Unknown error"
-        return when (code) {
-            403 -> "You are not allowed to update this workspace (403): $reason"
-            404 -> "The workspace no longer exists (404): $reason"
-            409, 422 -> "The workspace changed while you were confirming, please try again " +
-                "($code): $reason"
-            else -> "$reason (code: ${code ?: 0})"
-        }
-    }
-
-    private fun serialize(body: Any): String {
-        return when (body) {
-            is String -> body
-            else -> mapper.writeValueAsString(body)
-        }
-    }
 }

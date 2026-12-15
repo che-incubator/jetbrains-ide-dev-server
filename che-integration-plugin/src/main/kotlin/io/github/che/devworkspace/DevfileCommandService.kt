@@ -11,49 +11,139 @@
  */
 package io.github.che.devworkspace
 
-import com.intellij.execution.RunManager
-import com.intellij.execution.configurations.ConfigurationTypeUtil
+import com.intellij.notification.NotificationGroupManager
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
-import io.github.che.run.DevfileConfigurationType
-import io.github.che.run.DevfileRunConfiguration
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
+@Service(Service.Level.PROJECT)
 internal class DevfileCommandService(
-    private val project: Project
+    private val project: Project,
+    private val scope: CoroutineScope
 ) {
 
+    private companion object {
+        /** The notification group registered in plugin.xml for workspace operations. */
+        private const val NOTIFICATION_GROUP = "io.github.che.restart"
+        private const val DISCOVERY_FAILURE_TITLE = "Devfile commands unavailable"
+    }
+
+    private val synchronizer = DevfileRunConfigurationSynchronizer(project)
+
+    /**
+     * The in-flight refresh, if any. A new refresh cancels the previous one
+     * before it starts, so that two synchronizations cannot race on the same
+     * RunManager.
+     */
+    private val refreshJob = AtomicReference<Job?>(null)
+
+    /**
+     * Set once the discovery failure has been reported to the user, so that a
+     * workspace that keeps failing does not produce a notification on every
+     * refresh.
+     */
+    private val discoveryFailureReported = AtomicBoolean(false)
+
+    /**
+     * Discovers the remote Devfile commands and synchronizes them with the
+     * IntelliJ Run Configurations.
+     *
+     * The new refresh coroutine starts only after the previous one has been
+     * cancelled (cancel-then-start). Cancellation is cooperative, so launching
+     * first would let a stale refresh observe the cancellation only after it
+     * has applied its own, older command set; cancelling first guarantees that
+     * the refresh which last started is also the one that applies last.
+     *
+     * Discovery runs on [Dispatchers.IO]; the synchronization itself is
+     * dispatched to the EDT under a write action by
+     * [DevfileRunConfigurationSynchronizer], because RunManager must be
+     * mutated there. The coroutine belongs to the project service scope, so
+     * it is cancelled when the project is closed or the plugin is unloaded.
+     */
     fun refreshCommands() {
         thisLogger().info("Devfile refreshCommands() invoked")
 
-        ApplicationManager.getApplication().executeOnPooledThread {
-            val commands = try {
-                discoverCommands()
-            } catch (e: Exception) {
-                thisLogger().warn(
-                    "Failed to discover remote Devfile commands",
-                    e
-                )
-                null
-            } ?: return@executeOnPooledThread
-
-            thisLogger().info(
-                "Scheduling ${commands.size} Devfile commands for synchronization"
-            )
-
-            ApplicationManager.getApplication().invokeLater {
-                if (project.isDisposed) {
-                    thisLogger().warn(
-                        "Project is disposed; skipping Devfile configuration synchronization"
-                    )
-                    return@invokeLater
-                }
-
-                ApplicationManager.getApplication().runWriteAction {
-                    synchronizeConfigurations(commands)
-                }
-            }
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            refresh()
         }
+
+        refreshJob.getAndSet(job)?.cancel()
+        job.start()
+    }
+
+    private suspend fun refresh() {
+        val commands = try {
+            withContext(Dispatchers.IO) {
+                discoverCommands()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            thisLogger().warn(
+                "Failed to discover remote Devfile commands",
+                e
+            )
+            reportDiscoveryFailure(e)
+            null
+        }
+            ?: return
+
+        synchronizer.synchronize(commands)
+    }
+
+    /**
+     * Surfaces a discovery failure to the user, once per project. The message
+     * of [error] already carries the user-actionable wording produced by
+     * [DevWorkspaceApi] for 403/404/409/422 responses.
+     */
+    private fun reportDiscoveryFailure(error: Exception) {
+        if (!discoveryFailureReported.compareAndSet(false, true)) {
+            return
+        }
+
+        val detail = error.message ?: error.javaClass.simpleName
+
+        ApplicationManager.getApplication().invokeLater {
+            showDiscoveryFailure(detail)
+        }
+    }
+
+    /**
+     * Shows the discovery failure balloon; the platform notification API must
+     * run on the EDT, failures to show it are logged but never propagated.
+     */
+    private fun showDiscoveryFailure(detail: String) {
+        if (project.isDisposed) {
+            return
+        }
+
+        val notification = runCatching {
+            NotificationGroupManager.getInstance()
+                .getNotificationGroup(NOTIFICATION_GROUP)
+                .createNotification(
+                    DISCOVERY_FAILURE_TITLE,
+                    detail,
+                    NotificationType.WARNING
+                )
+        }.onFailure {
+            thisLogger().debug(
+                "Could not show the Devfile discovery notification",
+                it
+            )
+        }.getOrNull()
+
+        notification?.notify(project)
     }
 
     /**
@@ -67,16 +157,13 @@ internal class DevfileCommandService(
     private fun discoverCommands(): List<DevfileCommand>? {
         thisLogger().info("Starting Devfile command discovery")
 
-        val workspaceName =
-            DevWorkspaceUtils.getCurrentWorkspaceName()
-
-        val namespace =
-            DevWorkspaceUtils.getCurrentWorkspaceNamespace()
-
+        val workspaceName = DevWorkspaceUtils.getCurrentWorkspaceName()
         thisLogger().info("Workspace name: $workspaceName")
+        val namespace = DevWorkspaceUtils.getCurrentWorkspaceNamespace()
         thisLogger().info("Workspace namespace: $namespace")
 
-        if (workspaceName.isNullOrBlank() || namespace.isNullOrBlank()) {
+        if (workspaceName.isNullOrBlank()
+            || namespace.isNullOrBlank()) {
             thisLogger().warn(
                 "Cannot discover Devfile commands: workspace name or namespace is missing"
             )
@@ -84,7 +171,6 @@ internal class DevfileCommandService(
         }
 
         val apiClient = DevWorkspaceUtils.createApiClient()
-
         if (apiClient == null) {
             thisLogger().warn(
                 "Cannot discover Devfile commands: Kubernetes API client is unavailable"
@@ -92,12 +178,8 @@ internal class DevfileCommandService(
             return null
         }
 
-        thisLogger().info("Kubernetes API client created successfully")
-
         val workspaceService = DevWorkspaceService(apiClient)
-
-        val devfileContent =
-            workspaceService.getDevfileContent(namespace, workspaceName)
+        val devfileContent = workspaceService.getDevfileContent(namespace, workspaceName)
 
         if (devfileContent.isNullOrBlank()) {
             thisLogger().warn(
@@ -105,10 +187,6 @@ internal class DevfileCommandService(
             )
             return null
         }
-
-        thisLogger().info(
-            "Original Devfile retrieved successfully for $namespace/$workspaceName"
-        )
 
         val commands = DevfileCommandParser.parse(devfileContent)
 
@@ -118,100 +196,4 @@ internal class DevfileCommandService(
 
         return commands
     }
-
-    /**
-     * Synchronizes remote commands with IntelliJ Run Configurations.
-     */
-    private fun synchronizeConfigurations(
-        commands: List<DevfileCommand>
-    ) {
-        thisLogger().info("Starting Devfile Run Configuration synchronization")
-
-        val runManager = RunManager.getInstance(project)
-
-        val configurationType =
-            ConfigurationTypeUtil.findConfigurationType(
-                DevfileConfigurationType::class.java
-            )
-
-        val factory = configurationType.configurationFactories.firstOrNull()
-            ?: run {
-                thisLogger().error(
-                    "No ConfigurationFactory found for Devfile configuration type"
-                )
-                return
-            }
-
-        val existingConfigurations = runManager.allSettings
-            .mapNotNull { it.configuration as? DevfileRunConfiguration }
-            .filter { it.autoGenerated }
-
-        val existingById = existingConfigurations.associateBy {
-            it.commandId
-        }
-
-        val currentIds = commands.map { it.id }.toSet()
-
-        commands.forEach { command ->
-            val existing = existingById[command.id]
-
-            if (existing != null) {
-                updateConfiguration(existing, command)
-
-                thisLogger().info(
-                    "Updated Devfile Run Configuration: ${command.id}"
-                )
-            } else {
-                val settings = runManager.createConfiguration(
-                    "Devfile: ${command.displayName}",
-                    factory
-                )
-
-                val configuration =
-                    settings.configuration as DevfileRunConfiguration
-
-                updateConfiguration(configuration, command)
-
-                runManager.addConfiguration(settings)
-
-                thisLogger().info(
-                    "Created Devfile Run Configuration: ${command.id}"
-                )
-            }
-        }
-
-        // Remove configurations for commands no longer present.
-        existingConfigurations
-            .filter { it.commandId !in currentIds }
-            .forEach { stale ->
-                val settings = runManager.allSettings.firstOrNull {
-                    it.configuration === stale
-                }
-
-                if (settings != null) {
-                    runManager.removeConfiguration(settings)
-
-                    thisLogger().info(
-                        "Removed stale Devfile Run Configuration: ${stale.commandId}"
-                    )
-                }
-            }
-
-        thisLogger().info(
-            "Synchronized ${commands.size} remote Devfile Run Configurations"
-        )
-    }
-
-    private fun updateConfiguration(
-        configuration: DevfileRunConfiguration,
-        command: DevfileCommand
-    ) {
-        configuration.name = "Devfile: ${command.displayName}"
-        configuration.commandId = command.id
-        configuration.commandLine = command.commandLine
-        configuration.component = command.component.orEmpty()
-        configuration.workingDir = command.workingDir.orEmpty()
-        configuration.autoGenerated = true
-    }
 }
-

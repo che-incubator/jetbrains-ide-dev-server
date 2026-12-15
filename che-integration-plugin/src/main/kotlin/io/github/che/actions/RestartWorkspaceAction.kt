@@ -180,7 +180,7 @@ class RestartWorkspaceAction : AnAction(), DumbAware {
                             "Could not connect to the cluster."
                         )
 
-                    val patch = DevWorkspacePatch(apiClient)
+                    val patch = DevWorkspacePatch.create(apiClient)
                     val plan = patch.planRestart(namespace, workspaceName, devfileContent)
                     if (!confirmRestart(contextComponent)) {
                         return@runBlocking

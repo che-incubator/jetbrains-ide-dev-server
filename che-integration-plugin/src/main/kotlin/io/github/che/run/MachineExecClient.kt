@@ -13,8 +13,8 @@
 package io.github.che.run
 
 import com.fasterxml.jackson.databind.JsonNode
-import com.fasterxml.jackson.databind.ObjectMapper
 import com.intellij.openapi.diagnostic.logger
+import io.github.che.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -49,7 +49,7 @@ class MachineExecClient(
         private const val CREATE_TIMEOUT_SECONDS = 15L
     }
 
-    private val mapper = ObjectMapper()
+    private val mapper = Json.mapper
 
     private val http = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
